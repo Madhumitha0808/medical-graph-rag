@@ -1,27 +1,23 @@
 # Medical Graph RAG
 
-A from-scratch **Medical Graph RAG** demo: it loads medical text documents, builds a lightweight knowledge graph, retrieves relevant evidence using graph-aware retrieval, and answers questions.
+A from-scratch Medical Graph RAG system (Codespaces-ready): ingest medical documents, build a knowledge graph in Neo4j (entities/relations), retrieve graph-relevant evidence, and answer questions.
 
-> **Demo only — not medical advice.**
+Inspired by the Medical Graph RAG paper/system: https://github.com/ImprintLab/Medical-Graph-RAG (Wu et al., ACL 2025). This is an independent from-scratch implementation, not a copy of that repository.
 
-## What works right now
-- ✅ Runs out of the box with included sample medical documents
-- ✅ No API key required (extractive demo mode)
-- ✅ Optional LLM answers when `OPENAI_API_KEY` is set
-- ✅ Streamlit web UI + CLI
-- ✅ Automated tests + GitHub Actions CI
+## Features
+- Document ingestion + chunking
+- Entity/relation extraction (rule-based by default; optional OpenAI LLM mode)
+- Neo4j knowledge graph storage
+- Graph-aware retrieval
+- Evidence-grounded answers
+- CLI + Streamlit web UI
+- Docker Compose for Neo4j
+- Tests + CI
 
-## Project structure
-```text
-.
-├── app.py                      # Streamlit web app
-├── data/raw/                   # Sample medical .txt documents
-├── src/
-│   ├── ingest/loader.py        # Load + chunk documents
-│   └── graph_rag/
-│       ├── graph_builder.py    # Build term/chunk graph (NetworkX + TF-IDF)
-│       ├── retriever.py        # Graph-aware retrieval
-│       ├── qa.py               # Extractive or LLM answer
-│       └── main.py             # CLI entrypoint
-├── tests/test_pipeline.py      # Basic pipeline test
-└── .github/workflows/ci.yml    # CI
+## Quick start (Codespaces)
+1. Install deps
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env

@@ -1,0 +1,6 @@
+Patient is a 67-year-old male with a history of hypertension and type 2 diabetes.
+He presented with chest tightness, shortness of breath, and wheezing for two days.
+Symptoms worsened at night and after exposure to cold air.
+Physical exam noted bilateral expiratory wheeze. Oxygen saturation was 93% on room air.
+He was treated with a bronchodilator inhaler and inhaled corticosteroid.
+Diagnosis: asthma exacerbation.

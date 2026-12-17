@@ -1,0 +1,4 @@
+Patient is a 54-year-old female with type 2 diabetes mellitus.
+She reports increased thirst, frequent urination, fatigue, and blurred vision.
+Blood glucose was elevated. HbA1c was above target.
+She was counseled on diet, exercise, and glucose monitoring. Metformin was continued.
