@@ -3,6 +3,7 @@ from collections import Counter
 
 from src.chunker import load_text_files, chunk_text
 from src.llm import chat, extract_json
+from src.config import settings
 
 STOP = {
     "the","and","for","with","that","this","are","was","were","can","may","include","includes","including",
@@ -76,7 +77,7 @@ Return JSON in this shape:
 Text:
 {text}"""
     try:
-        out = chat(api_key, model, system, user)
+        out = chat(api_key, model, system, user, base_url=settings.openai_base_url)
         data = extract_json(out)
         if isinstance(data, dict) and isinstance(data.get("entities"), list):
             ents = []

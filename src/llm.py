@@ -2,8 +2,11 @@ import json
 from openai import OpenAI
 
 
-def chat(api_key: str, model: str, system: str, user: str, temperature: float = 0.0) -> str:
-    client = OpenAI(api_key=api_key)
+def chat(api_key: str, model: str, system: str, user: str, temperature: float = 0.0, base_url: str = "") -> str:
+    kwargs = {"api_key": api_key}
+    if base_url:
+        kwargs["base_url"] = base_url
+    client = OpenAI(**kwargs)
     resp = client.chat.completions.create(
         model=model,
         temperature=temperature,

@@ -10,6 +10,13 @@ def _norm(text: str) -> str:
     return " ".join((text or "").split())
 
 
+def _clean_text(text: str) -> str:
+    text = (text or "").replace("\u202f", " ").replace("\xa0", " ")
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r" *\n *", "\n", text)
+    return text.strip()
+
+
 def _doc_name(source: str) -> str:
     name = (source or "document").split("/")[-1].replace(".txt", "").replace("_", " ").strip()
     return name.title() or "Document"
@@ -121,16 +128,12 @@ def _matches_subject_filters(text: str, ql: str) -> bool:
         return False
     if sex == "male" and not _is_male(text):
         return False
-
-    # explicit "asthma patient" / "diabetes patient" style subject
     if "diabetes patient" in ql or "diabetic patient" in ql:
         if not _mentions_diabetes(text):
             return False
     if "asthma patient" in ql:
-        if not (_mentions_asthma(text) or _has_asthma_symptoms(text) or _mentions_diabetes(text) and "history" in text.lower()):
-            # allow asthma patient even if asthma mentioned in diagnosis/symptoms
-            if not (_mentions_asthma(text) or _has_asthma_symptoms(text)):
-                return False
+        if not (_mentions_asthma(text) or _has_asthma_symptoms(text)):
+            return False
     return True
 
 
@@ -148,19 +151,26 @@ Question: {question}
 Instructions:
 - Answer the specific question asked.
 - Check every patient record before deciding.
+- A patient may have multiple conditions (for example, diabetes and asthma can both be present in the same record).
+- "Diabetes patient" means any patient record that mentions diabetes.
+- "Asthma patient" means any patient record that mentions asthma or asthma symptoms/exacerbation.
+- If the question asks whether a diabetes patient has asthma, answer Yes if any record shows diabetes and also shows asthma or asthma symptoms/exacerbation.
+- When identifying a patient, include identifying details from the record when available (age, sex, and source name like Patient 0).
 - If the question asks about a specific drug, test, measurement, or condition, mention it only if it is explicitly present.
-- If the information is not recorded, say: "The documents do not contain that information."
+- If the information is not recorded, say exactly: "The documents do not contain that information."
 - If multiple patients match, list each matching patient clearly.
 - Be factual and concise.
 """
     try:
-        return chat(
+        ans = chat(
             settings.openai_api_key,
             settings.model,
             "You are a careful medical record assistant. Use only the provided records. Do not guess.",
             prompt,
             temperature=0.0,
+            base_url=settings.openai_base_url,
         ).strip() or None
+        return _clean_text(ans) if ans else None
     except Exception as e:
         print(f"[warn] LLM answer failed, using rule-based fallback: {e}")
         return None
@@ -173,7 +183,6 @@ def _fallback_answer(question: str, contexts: list[dict]) -> str:
     if not contexts:
         return "No relevant information was found in the loaded documents."
 
-    # Blood pressure
     if "blood pressure" in ql or re.search(r"\bbp\b", ql):
         for c in contexts:
             for s in _sentences(c.get("text", "")):
@@ -181,7 +190,6 @@ def _fallback_answer(question: str, contexts: list[dict]) -> str:
                     return s
         return "The documents do not contain a blood pressure reading."
 
-    # Blood type
     if "blood type" in ql:
         for c in contexts:
             t = c.get("text", "")
@@ -191,14 +199,12 @@ def _fallback_answer(question: str, contexts: list[dict]) -> str:
                         return s
         return "The documents do not contain that information."
 
-    # Yes/no
     if re.match(r"^(does|do|is|are|was|were|has|have|can|did)\b", ql):
         asked_insulin = "insulin" in ql
         asked_asthma = "asthma" in ql
         asked_diabetes = "diabetes" in ql or "diabetic" in ql
         asked_hypertension = "hypertension" in ql or "high blood pressure" in ql
 
-        # determine subject candidates
         candidates = []
         if "diabetes patient" in ql or "diabetic patient" in ql:
             candidates = [c for c in contexts if _mentions_diabetes(c.get("text", ""))]
@@ -222,12 +228,10 @@ def _fallback_answer(question: str, contexts: list[dict]) -> str:
                 if _has(t, r"\binsulin\b"):
                     positive.append(c)
                 continue
-            # "Does the diabetes patient have asthma?"
             if (("diabetes patient" in ql or "diabetic patient" in ql) and asked_asthma):
                 if _mentions_asthma(t) or _has_asthma_symptoms(t):
                     positive.append(c)
                 continue
-            # "Does the asthma patient have diabetes?"
             if ("asthma patient" in ql and asked_diabetes):
                 if _mentions_diabetes(t):
                     positive.append(c)
@@ -258,7 +262,6 @@ def _fallback_answer(question: str, contexts: list[dict]) -> str:
             return f"Yes. Matching record(s): {names}."
         return "No. Based on the available documents, this is not documented for the matching patient record(s)."
 
-    # Who has ...
     if ql.startswith("who "):
         wants_wheezing = "wheez" in ql
         wants_diabetes = "diabetes" in ql or "diabetic" in ql
@@ -286,7 +289,6 @@ def _fallback_answer(question: str, contexts: list[dict]) -> str:
                     sl = s.lower()
                     if (wants_wheezing and "wheez" in sl) or (wants_diabetes and _mentions_diabetes(sl)) or (wants_asthma and (_mentions_asthma(sl) or _has_asthma_symptoms(sl))):
                         evidence.append(s)
-                # de-duplicate while preserving order
                 seen = set()
                 ev = []
                 for e in evidence:
@@ -299,19 +301,14 @@ def _fallback_answer(question: str, contexts: list[dict]) -> str:
             return "Matching patient(s):\n" + "\n".join(lines)
         return "The documents do not contain enough information to identify a matching patient."
 
-    # Medication
     if _has(ql, r"\bmedication\b", r"\bmedicine\b", r"\bdrug\b", r"\bprescribed\b", r"\btreatment\b", r"\btaking\b"):
         candidates = [c for c in contexts if _matches_subject_filters(c.get("text", ""), ql)]
-
-        # if no subject was specified, don't guess: use all
         has_subject = bool(_sex_query(ql) or "diabetes patient" in ql or "diabetic patient" in ql or "asthma patient" in ql)
         if not candidates:
             candidates = [] if has_subject else list(contexts)
-
         if has_subject and not candidates:
             return "The documents do not contain medication information for the requested patient."
 
-        # diabetes medication question: prefer diabetes-primary record
         if "diabetes" in ql or "diabetic" in ql:
             scored = []
             for c in candidates:
@@ -341,7 +338,6 @@ def _fallback_answer(question: str, contexts: list[dict]) -> str:
                 diabetes_meds = [s for s in meds if _has(s, r"\bmetformin\b", r"\binsulin\b", r"\bglucose monitoring\b", r"\bdiet\b", r"\bexercise\b")]
                 if diabetes_meds:
                     meds = diabetes_meds
-            # if asking for female/male patient, do not include unrelated asthma meds unless that's the same record's only meds
             sex = _sex_query(ql)
             if sex and _mentions_diabetes(c.get("text", "")):
                 non_asthma = [s for s in meds if not (_has(s, r"\bbronchodilator\b", r"\binhaler\b", r"\bcorticosteroid\b") and not _has(s, r"\bmetformin\b", r"\binsulin\b"))]
@@ -353,7 +349,6 @@ def _fallback_answer(question: str, contexts: list[dict]) -> str:
             return "Medication information from the records:\n" + "\n".join(lines)
         return "The documents do not contain medication information for the requested patient."
 
-    # Age
     if "old" in ql or "age" in ql:
         for c in contexts:
             t = c.get("text", "")
@@ -364,7 +359,6 @@ def _fallback_answer(question: str, contexts: list[dict]) -> str:
                 return f"The {_record_label(c)} is {age} years old."
         return "The documents do not contain that information."
 
-    # Symptoms
     if _has(ql, r"\bsymptom\b", r"\bsymptoms\b"):
         lines = []
         for c in contexts:
@@ -382,7 +376,6 @@ def _fallback_answer(question: str, contexts: list[dict]) -> str:
             return "Reported symptoms:\n" + "\n".join(lines)
         return "The documents do not contain symptom information for the requested patient."
 
-    # Default
     for c in contexts:
         sents = _sentences(c.get("text", ""))
         if sents:
@@ -397,7 +390,15 @@ def answer_question(question: str, contexts: list[dict]) -> dict:
 
     llm_answer = _answer_with_llm(question, contexts)
     if llm_answer:
+        llm_answer = _clean_text(llm_answer)
+        # Guardrail: for yes/no questions, don't let the LLM miss an explicit match.
+        if re.match(r"^(does|do|is|are|was|were|has|have|can|did)\b", (question or "").strip().lower()):
+            llm_low = llm_answer.lower()
+            if "do not contain" in llm_low or "not recorded" in llm_low or "not documented" in llm_low or "cannot determine" in llm_low:
+                rb = _fallback_answer(question, contexts)
+                if rb.lower().startswith("yes"):
+                    return {"answer": _clean_text(rb), "disclaimer": DISCLAIMER}
         return {"answer": llm_answer, "disclaimer": DISCLAIMER}
 
     answer = _fallback_answer(question, contexts)
-    return {"answer": answer, "disclaimer": DISCLAIMER}
+    return {"answer": _clean_text(answer), "disclaimer": DISCLAIMER}

@@ -5,6 +5,10 @@ from src.graph_builder import build_graph
 from src.retriever import retrieve
 
 
+def _n(s: str) -> str:
+    return " ".join((s or "").replace("\u202f", " ").replace("\xa0", " ").lower().split())
+
+
 def test_query_terms_filters_stopwords():
     terms = query_terms("What is the main symptom of the patient?")
     assert "what" not in terms
@@ -32,7 +36,7 @@ REAL_CONTEXTS = [
 
 def test_asthma_symptoms_do_not_mix_diabetes():
     ans = answer_question("What symptoms did the asthma patient report?", REAL_CONTEXTS)
-    text = ans["answer"].lower()
+    text = _n(ans["answer"])
     assert "wheezing" in text or "shortness of breath" in text or "chest tightness" in text
     assert "frequent urination" not in text
     assert "blurred vision" not in text
@@ -40,28 +44,28 @@ def test_asthma_symptoms_do_not_mix_diabetes():
 
 def test_diabetes_medication_is_correct():
     ans = answer_question("What medication is the diabetes patient taking?", REAL_CONTEXTS)
-    text = ans["answer"].lower()
+    text = _n(ans["answer"])
     assert "metformin" in text
 
 
 def test_age_question_is_focused():
     ans = answer_question("How old is the asthma patient?", REAL_CONTEXTS)
-    text = ans["answer"].lower()
+    text = _n(ans["answer"])
     assert "67" in text
     assert "metformin" not in text
 
 
 def test_missing_info():
     ans = answer_question("What is the patient's blood type?", REAL_CONTEXTS)
-    text = ans["answer"].lower()
+    text = _n(ans["answer"])
     assert "do not contain" in text or "not recorded" in text or "not documented" in text
 
 
 def test_yes_no_question():
     ans = answer_question("Does the diabetes patient have asthma?", REAL_CONTEXTS)
-    text = ans["answer"].lower()
+    text = _n(ans["answer"])
     assert "yes" in text
-    assert "67" in text or "male" in text or "patient_0" in text or "patient 0" in text
+    assert "67" in text or "male" in text or "patient 0" in text or "patient_0" in text
 
 
 def test_local_graph_retrieval_and_answer(tmp_path):
@@ -73,4 +77,4 @@ def test_local_graph_retrieval_and_answer(tmp_path):
 
     contexts = retrieve(store, "What medication is the diabetes patient taking?", top_k=2)
     ans = answer_question("What medication is the diabetes patient taking?", contexts)
-    assert "metformin" in ans["answer"].lower()
+    assert "metformin" in _n(ans["answer"])
