@@ -1,71 +1,201 @@
+import re
 from src.config import settings
 from src.llm import chat
-from src.text_utils import query_terms, expanded_query_terms, split_sentences
+from src.text_utils import (
+    INTENT_CUES,
+    detect_intent,
+    detect_subject,
+    expanded_terms,
+    is_yes_no_question,
+    query_terms,
+    split_sentences,
+    subject_matches,
+    text_has_any,
+)
 
 DISCLAIMER = "For educational demonstration only. Not medical advice."
 
 
-def _relevant_sentences(question: str, contexts: list[dict], max_sentences: int = 3) -> list[str]:
-    terms = expanded_query_terms(question)
-    base = query_terms(question)
+def _subject_focus_score(subject: str, text: str) -> int:
+    t = (text or "").lower()
+    if subject == "diabetes":
+        mentions = len(re.findall(r"\bdiabet\w*\b", t))
+        history = bool(re.search(r"(history of|past medical history|pmh)[^\n.]*\bdiabet\w*\b", t))
+    elif subject == "asthma":
+        mentions = len(re.findall(r"\basthma\b", t))
+        history = bool(re.search(r"(history of|past medical history|pmh)[^\n.]*\basthma\b", t))
+    elif subject == "hypertension":
+        mentions = len(re.findall(r"\bhypertension\b|high blood pressure", t))
+        history = bool(re.search(r"(history of|past medical history|pmh)[^\n.]*(hypertension|high blood pressure)", t))
+    else:
+        mentions = t.count(subject)
+        history = False
 
-    # Score each context: base-term matches matter most.
-    ctx_base = []
-    ctx_term = []
-    for c in contexts:
-        text_l = (c.get("text", "") or "").lower()
-        ctx_base.append(sum(1 for t in base if t in text_l))
-        ctx_term.append(sum(1 for t in terms if t in text_l))
+    score = mentions * 3
+    if history and mentions <= 1:
+        score -= 4
+    m = re.search(r"diagnosis\s*:\s*([^\n.]+)", t)
+    if m:
+        diag = m.group(1).lower()
+        if subject not in diag:
+            score -= 4
+        else:
+            score += 4
+    return score
 
-    has_base_match = any(b > 0 for b in ctx_base)
-    best_base = max(ctx_base) if ctx_base else 0
 
+def _context_score(question: str, text: str) -> float:
+    t = (text or "").lower()
+    terms = query_terms(question)
+    expanded = expanded_terms(question)
+    subject = detect_subject(question)
+    intent = detect_intent(question)
+    score = 0.0
+    for term in terms:
+        if term in t:
+            score += 3
+    for term in expanded:
+        if term in t:
+            score += 1
+    if subject:
+        score += _subject_focus_score(subject, t)
+        if not subject_matches(subject, t):
+            score -= 5
+    if intent in INTENT_CUES and text_has_any(t, INTENT_CUES[intent]):
+        score += 2
+    return score
+
+
+def _filter_contexts(question: str, contexts: list[dict]) -> list[dict]:
+    if not contexts:
+        return []
+    subject = detect_subject(question)
     scored = []
-    seen = set()
-    for idx, c in enumerate(contexts):
-        text_l = (c.get("text", "") or "").lower()
-        bctx = ctx_base[idx]
-        tctx = ctx_term[idx]
-
-        # If question has a base term that matches some context, skip unrelated contexts.
-        if has_base_match and bctx == 0:
+    for i, c in enumerate(contexts):
+        text = c.get("text", "") or ""
+        if subject and not subject_matches(subject, text):
             continue
+        scored.append((_context_score(question, text), i, c))
 
-        for sent in split_sentences(c.get("text", "")):
+    if not scored:
+        # fallback to subject-matched only
+        if subject:
+            sm = [c for c in contexts if subject_matches(subject, c.get("text", ""))]
+            if sm:
+                contexts = sm
+        return contexts[:1] if contexts else []
+
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    best = scored[0][0]
+    kept = [c for s, _, c in scored if s >= best - 2]
+    return kept[:2] if kept else [scored[0][2]]
+
+
+def _select_sentences(question: str, contexts: list[dict], max_sentences: int = 2) -> list[str]:
+    terms = query_terms(question)
+    expanded = expanded_terms(question)
+    intent = detect_intent(question)
+    subject = detect_subject(question)
+
+    candidates = []
+    seen = set()
+    for ctx_idx, c in enumerate(contexts):
+        text = c.get("text", "") or ""
+        ctx_score = _context_score(question, text)
+        for sent in split_sentences(text):
             key = sent.lower().strip()
             if not key or key in seen:
                 continue
             seen.add(key)
-            s_l = sent.lower()
-            overlap = sum(1 for t in terms if t in s_l)
-            base_overlap = sum(1 for t in base if t in s_l)
+            s = sent.lower()
 
-            if overlap == 0 and base_overlap == 0:
-                continue
+            base_overlap = sum(1 for t in terms if t in s)
+            expanded_overlap = sum(1 for t in expanded if t in s)
+            score = (base_overlap * 4) + (expanded_overlap * 1.2)
 
-            score = (base_overlap * 4) + (overlap * 2)
-            # prefer sentences from the most question-relevant context
-            score += bctx * 2
-            score += min(tctx, 4) * 0.2
-            # small penalty for lower-ranked chunks
-            score -= idx * 0.3
+            if subject and subject in s:
+                score += 2
 
-            # if some context strongly matches base terms, avoid weak off-target sentences
-            if has_base_match and best_base > 0 and bctx < best_base and base_overlap == 0:
-                continue
+            if intent in INTENT_CUES:
+                if text_has_any(s, INTENT_CUES[intent]):
+                    score += 6
+                elif intent in {"medication", "symptom", "age", "blood_type", "diagnosis"}:
+                    score -= 2
 
-            scored.append((score, idx, sent))
+            if intent == "age" and re.search(r"\b\d{1,3}\s*[- ]?year[- ]old\b", s):
+                score += 10
 
-    scored.sort(key=lambda x: (-x[0], x[1]))
-    top = scored[:max_sentences]
-    # keep selected sentences in source order for readability
-    top.sort(key=lambda x: x[1])
-    return [s for _, _, s in top]
+            if intent == "blood_type":
+                if re.search(r"\b(a|b|ab|o)[+-]\b", s) or "blood type" in s:
+                    score += 10
+                else:
+                    score -= 3
+
+            # prefer sentences from the most relevant context
+            score += ctx_score * 0.3
+            score -= ctx_idx * 0.2
+
+            threshold = 3.5 if intent in {"medication", "symptom", "age", "blood_type", "diagnosis"} else 1.5
+            if score >= threshold:
+                candidates.append((score, ctx_idx, sent))
+
+    candidates.sort(key=lambda x: (-x[0], x[1]))
+    if not candidates:
+        return []
+
+    selected = []
+    for score, _, sent in candidates:
+        if not selected or (len(selected) < max_sentences and score >= candidates[0][0] - 2.5):
+            selected.append(sent)
+        if len(selected) >= max_sentences:
+            break
+    return selected
+
+
+def _yes_no_answer(question: str, contexts: list[dict]) -> str | None:
+    if not is_yes_no_question(question):
+        return None
+    q = (question or "").lower()
+    subject = detect_subject(question)
+
+    asked = None
+    for cond in ["asthma", "diabetes", "hypertension"]:
+        if cond in q and cond != subject:
+            asked = cond
+            break
+    if not asked:
+        return None
+
+    relevant = _filter_contexts(question, contexts)
+    combined = " ".join((c.get("text", "") or "").lower() for c in relevant)
+    has_asked = asked in combined or (asked == "diabetes" and "diabetic" in combined)
+
+    subject_label = {
+        "diabetes": "the diabetes patient",
+        "asthma": "the asthma patient",
+        "hypertension": "the hypertension patient",
+    }.get(subject or "", "the patient")
+
+    if has_asked:
+        return f"Yes. Based on the available documents, {subject_label} has {asked} documented."
+    return f"No. Based on the available documents, {subject_label} does not have {asked} documented."
 
 
 def answer_question(question: str, contexts: list[dict]) -> dict:
     if not contexts:
         return {"answer": "No relevant information was found in the loaded documents.", "disclaimer": DISCLAIMER}
+
+    contexts = _filter_contexts(question, contexts)
+    intent = detect_intent(question)
+
+    if intent == "blood_type":
+        combined = " ".join((c.get("text", "") or "").lower() for c in contexts)
+        if not re.search(r"\b(a|b|ab|o)[+-]\b", combined) and "blood type" not in combined:
+            return {"answer": "The documents do not contain that information.", "disclaimer": DISCLAIMER}
+
+    yn = _yes_no_answer(question, contexts)
+    if yn:
+        return {"answer": yn, "disclaimer": DISCLAIMER}
 
     context_text = "\n\n".join([f"[Source: {c['source']}]\n{c['text']}" for c in contexts])
 
@@ -75,31 +205,26 @@ def answer_question(question: str, contexts: list[dict]) -> dict:
                 settings.openai_api_key,
                 settings.model,
                 "You are a medical information assistant. Answer ONLY from the provided context. "
-                "Answer the specific question asked. Be factual and concise. Do not mention internal IDs.",
+                "Answer the specific question asked. If the answer is not in the context, say the documents do not contain that information. "
+                "Be factual and concise. Do not mention internal IDs or system details.",
                 f"Context:\n{context_text}\n\nQuestion: {question}",
-                temperature=0.2,
+                temperature=0.0,
             )
             if ans:
                 return {"answer": ans, "disclaimer": DISCLAIMER}
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"[warn] LLM answer failed, using document-based fallback: {e}")
 
-    selected = _relevant_sentences(question, contexts)
+    selected = _select_sentences(question, contexts)
 
-    # Fallback: pick the first relevant sentence from the best context only.
     if not selected:
-        terms = set(expanded_query_terms(question))
+        if intent in {"medication", "symptom", "age", "blood_type", "diagnosis"}:
+            return {"answer": "The documents do not contain enough information to answer that question.", "disclaimer": DISCLAIMER}
         for c in contexts:
-            for sent in split_sentences(c.get("text", "")):
-                s_l = sent.lower()
-                if any(t in s_l for t in terms):
-                    selected = [sent]
-                    break
-            if selected:
+            sents = split_sentences(c.get("text", ""))
+            if sents:
+                selected = [sents[0]]
                 break
 
-    if not selected and contexts:
-        selected = split_sentences(contexts[0].get("text", ""))[:1]
-
-    answer = " ".join(selected).strip()
+    answer = " ".join(selected).strip() or "The documents do not contain enough information to answer that question."
     return {"answer": answer, "disclaimer": DISCLAIMER}

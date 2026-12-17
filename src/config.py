@@ -4,6 +4,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+
 @dataclass
 class Settings:
     neo4j_uri: str = os.getenv("NEO4J_URI", "bolt://localhost:7687")
@@ -14,6 +15,10 @@ class Settings:
 
     @property
     def llm_enabled(self) -> bool:
-        return bool(self.openai_api_key) and self.openai_api_key not in {"", "your_openai_api_key", "your_key_here"}
+        return bool(self.openai_api_key) and self.openai_api_key not in {
+            "your_openai_api_key",
+            "your_key_here",
+        }
+
 
 settings = Settings()

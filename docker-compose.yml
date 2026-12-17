@@ -8,5 +8,6 @@ services:
       - NEO4J_AUTH=neo4j/password123
     volumes:
       - neo4j_data:/data
+
 volumes:
   neo4j_data:

@@ -2,7 +2,7 @@ import html
 import streamlit as st
 
 from src.config import settings
-from src.neo4j_store import Neo4jStore
+from src.graph_store import LocalGraphStore, Neo4jStore
 from src.graph_builder import build_graph
 from src.retriever import retrieve
 from src.qa import answer_question
@@ -22,35 +22,17 @@ st.markdown(
         line-height: 1.7;
         color: #1f2937;
     }
-    .source-title {
-        font-weight: 600;
-        color: #1f2937;
-        margin-bottom: 0.2rem;
-    }
-    .source-meta {
-        color: #6b7280;
-        font-size: 0.9rem;
-    }
-    div.stButton > button[kind="primary"] {
-        border-radius: 10px;
-        padding: 0.55rem 1rem;
-    }
+    div.stButton > button[kind="primary"] {border-radius: 10px; padding: 0.55rem 1rem;}
     </style>
     """,
     unsafe_allow_html=True,
 )
 
 st.markdown("## Medical Document Assistant")
-st.markdown(
-    '<p class="muted">Ask questions about your medical documents and get clear, evidence-based answers.</p>',
-    unsafe_allow_html=True,
-)
+st.markdown('<p class="muted">Ask questions about your medical documents and get clear, evidence-based answers.</p>', unsafe_allow_html=True)
 st.caption("For educational demonstration only. Not medical advice.")
 
-
-@st.cache_resource(show_spinner=False)
-def get_store():
-    return Neo4jStore(settings.neo4j_uri, settings.neo4j_user, settings.neo4j_password)
+DATA_PATH = "./data/mimic_ex"
 
 
 def friendly_source_name(source: str) -> str:
@@ -58,12 +40,23 @@ def friendly_source_name(source: str) -> str:
     return name.replace("_", " ").replace(".txt", "").strip().title() or "Document"
 
 
-def ensure_ready(store: Neo4jStore) -> None:
+@st.cache_resource(show_spinner=False)
+def get_store():
+    # Prefer graph database when available; fall back to local mode for easy demos.
+    try:
+        store = Neo4jStore(settings.neo4j_uri, settings.neo4j_user, settings.neo4j_password)
+        store.verify()
+        return store
+    except Exception:
+        return LocalGraphStore()
+
+
+def ensure_ready(store):
     stats = store.stats()
     if stats.get("chunks", 0) == 0:
         build_graph(
             store,
-            data_path="./data/mimic_ex",
+            data_path=DATA_PATH,
             use_llm=settings.llm_enabled,
             api_key=settings.openai_api_key,
             model=settings.model,
@@ -71,63 +64,43 @@ def ensure_ready(store: Neo4jStore) -> None:
         )
 
 
-error = None
-store = None
+store = get_store()
 try:
-    store = get_store()
-    store.verify()
     ensure_ready(store)
 except Exception:
-    error = "The document service is currently unavailable. Please try again in a moment."
-
+    st.error("The document service is currently unavailable. Please try again in a moment.")
+    st.stop()
 
 with st.sidebar:
     st.markdown("### Sample questions")
-    samples = [
+    for s in [
         "What is the main symptom of the patient?",
         "What medication is the diabetes patient taking?",
         "What symptoms did the asthma patient report?",
-    ]
-    for s in samples:
+        "How old is the asthma patient?",
+    ]:
         st.markdown(f"- {s}")
-
     st.markdown("---")
     with st.expander("Document library"):
-        st.write("Reload documents if you have updated the files in the data folder.")
-        if st.button("Reload documents", use_container_width=True):
-            if store is None:
-                st.error("Unable to reload documents right now.")
-            else:
-                try:
-                    with st.spinner("Refreshing documents..."):
-                        build_graph(
-                            store,
-                            data_path="./data/mimic_ex",
-                            use_llm=settings.llm_enabled,
-                            api_key=settings.openai_api_key,
-                            model=settings.model,
-                            clear=True,
-                        )
-                    st.success("Documents refreshed.")
-                    st.rerun()
-                except Exception:
-                    st.error("Unable to refresh documents right now.")
+        if st.button("Refresh documents", use_container_width=True):
+            try:
+                with st.spinner("Refreshing documents..."):
+                    build_graph(
+                        store,
+                        data_path=DATA_PATH,
+                        use_llm=settings.llm_enabled,
+                        api_key=settings.openai_api_key,
+                        model=settings.model,
+                        clear=True,
+                    )
+                st.success("Documents refreshed.")
+                st.rerun()
+            except Exception:
+                st.error("Unable to refresh documents right now.")
 
+question = st.text_input("Your question", placeholder="e.g., What is the main symptom of the patient?")
 
-if error:
-    st.error(error)
-    st.stop()
-
-question = st.text_input(
-    "Your question",
-    placeholder="e.g., What is the main symptom of the patient?",
-)
-
-col1, col2 = st.columns([1, 5])
-with col1:
-    ask = st.button("Get answer", type="primary", use_container_width=True)
-
-if ask:
+if st.button("Get answer", type="primary"):
     if not question.strip():
         st.warning("Please enter a question.")
     else:

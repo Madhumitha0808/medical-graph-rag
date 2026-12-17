@@ -1,5 +1,6 @@
 from pathlib import Path
 
+
 def load_text_files(path: str) -> list[dict]:
     p = Path(path)
     files = [p] if p.is_file() else sorted(p.glob("*.txt"))
@@ -9,6 +10,7 @@ def load_text_files(path: str) -> list[dict]:
         if text:
             docs.append({"source": f.name, "path": str(f), "text": text})
     return docs
+
 
 def chunk_text(text: str, chunk_size: int = 500, overlap: int = 80) -> list[str]:
     text = " ".join(text.split())

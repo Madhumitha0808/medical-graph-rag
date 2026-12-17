@@ -1,23 +1,22 @@
 # Medical Graph RAG
 
-A from-scratch Medical Graph RAG system (Codespaces-ready): ingest medical documents, build a knowledge graph in Neo4j (entities/relations), retrieve graph-relevant evidence, and answer questions.
+A from-scratch Medical Graph RAG system you can run in GitHub Codespaces. It ingests medical documents, builds a knowledge graph (entities/relations), retrieves relevant evidence using the graph, and answers questions.
 
-Inspired by the Medical Graph RAG paper/system: https://github.com/ImprintLab/Medical-Graph-RAG (Wu et al., ACL 2025). This is an independent from-scratch implementation, not a copy of that repository.
+Inspired by the Medical Graph RAG paper/project: https://github.com/ImprintLab/Medical-Graph-RAG (Wu et al., 2024/ACL 2025). This is an independent implementation (not a copy of that repository).
 
 ## Features
-- Document ingestion + chunking
-- Entity/relation extraction (rule-based by default; optional OpenAI LLM mode)
-- Neo4j knowledge graph storage
-- Graph-aware retrieval
-- Evidence-grounded answers
-- CLI + Streamlit web UI
-- Docker Compose for Neo4j
-- Tests + CI
+- Document ingestion and chunking
+- Entity/relation extraction (rule-based by default, optional LLM mode)
+- Graph construction and graph-aware retrieval
+- Neo4j mode for full graph database usage
+- Local mode for quick run without Neo4j
+- CLI and clean web UI
+- Tests and GitHub Actions CI
 
-## Quick start (Codespaces)
-1. Install deps
+## Quick start (local mode, no Neo4j required)
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
+python run.py -simple -data_path ./data/mimic_ex -question "What is the main symptom of the patient?"
