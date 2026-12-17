@@ -1,230 +1,403 @@
 import re
 from src.config import settings
 from src.llm import chat
-from src.text_utils import (
-    INTENT_CUES,
-    detect_intent,
-    detect_subject,
-    expanded_terms,
-    is_yes_no_question,
-    query_terms,
-    split_sentences,
-    subject_matches,
-    text_has_any,
-)
+from src.text_utils import split_sentences
 
 DISCLAIMER = "For educational demonstration only. Not medical advice."
 
 
-def _subject_focus_score(subject: str, text: str) -> int:
+def _norm(text: str) -> str:
+    return " ".join((text or "").split())
+
+
+def _doc_name(source: str) -> str:
+    name = (source or "document").split("/")[-1].replace(".txt", "").replace("_", " ").strip()
+    return name.title() or "Document"
+
+
+def _sentences(text: str) -> list[str]:
+    return split_sentences(text)
+
+
+def _has(text: str, *patterns: str) -> bool:
     t = (text or "").lower()
-    if subject == "diabetes":
-        mentions = len(re.findall(r"\bdiabet\w*\b", t))
-        history = bool(re.search(r"(history of|past medical history|pmh)[^\n.]*\bdiabet\w*\b", t))
-    elif subject == "asthma":
-        mentions = len(re.findall(r"\basthma\b", t))
-        history = bool(re.search(r"(history of|past medical history|pmh)[^\n.]*\basthma\b", t))
-    elif subject == "hypertension":
-        mentions = len(re.findall(r"\bhypertension\b|high blood pressure", t))
-        history = bool(re.search(r"(history of|past medical history|pmh)[^\n.]*(hypertension|high blood pressure)", t))
-    else:
-        mentions = t.count(subject)
-        history = False
-
-    score = mentions * 3
-    if history and mentions <= 1:
-        score -= 4
-    m = re.search(r"diagnosis\s*:\s*([^\n.]+)", t)
-    if m:
-        diag = m.group(1).lower()
-        if subject not in diag:
-            score -= 4
-        else:
-            score += 4
-    return score
+    for p in patterns:
+        if re.search(p, t, flags=re.I):
+            return True
+    return False
 
 
-def _context_score(question: str, text: str) -> float:
-    t = (text or "").lower()
-    terms = query_terms(question)
-    expanded = expanded_terms(question)
-    subject = detect_subject(question)
-    intent = detect_intent(question)
-    score = 0.0
-    for term in terms:
-        if term in t:
-            score += 3
-    for term in expanded:
-        if term in t:
-            score += 1
-    if subject:
-        score += _subject_focus_score(subject, t)
-        if not subject_matches(subject, t):
-            score -= 5
-    if intent in INTENT_CUES and text_has_any(t, INTENT_CUES[intent]):
-        score += 2
-    return score
+def _mentions_diabetes(text: str) -> bool:
+    return _has(text, r"\bdiabet(es|ic)\b", r"\btype\s*2\s*diabetes\b")
 
 
-def _filter_contexts(question: str, contexts: list[dict]) -> list[dict]:
-    if not contexts:
-        return []
-    subject = detect_subject(question)
-    scored = []
-    for i, c in enumerate(contexts):
-        text = c.get("text", "") or ""
-        if subject and not subject_matches(subject, text):
-            continue
-        scored.append((_context_score(question, text), i, c))
-
-    if not scored:
-        # fallback to subject-matched only
-        if subject:
-            sm = [c for c in contexts if subject_matches(subject, c.get("text", ""))]
-            if sm:
-                contexts = sm
-        return contexts[:1] if contexts else []
-
-    scored.sort(key=lambda x: (-x[0], x[1]))
-    best = scored[0][0]
-    kept = [c for s, _, c in scored if s >= best - 2]
-    return kept[:2] if kept else [scored[0][2]]
+def _mentions_asthma(text: str) -> bool:
+    return _has(text, r"\basthma\b")
 
 
-def _select_sentences(question: str, contexts: list[dict], max_sentences: int = 2) -> list[str]:
-    terms = query_terms(question)
-    expanded = expanded_terms(question)
-    intent = detect_intent(question)
-    subject = detect_subject(question)
+def _has_asthma_symptoms(text: str) -> bool:
+    return _has(text, r"\bwheez", r"\bshortness of breath\b", r"\bchest tightness\b", r"\basthma exacerbation\b")
 
-    candidates = []
+
+def _mentions_hypertension(text: str) -> bool:
+    return _has(text, r"\bhypertension\b", r"\bhigh blood pressure\b")
+
+
+def _is_female(text: str) -> bool:
+    return _has(text, r"\bfemale\b", r"\bwoman\b", r"\bshe\b", r"\bher\b")
+
+
+def _is_male(text: str) -> bool:
+    return _has(text, r"\bmale\b", r"\bman\b", r"\bhe\b", r"\bhis\b") and not _has(text, r"\bfemale\b")
+
+
+def _extract_age(text: str) -> str | None:
+    m = re.search(r"\b(\d{1,3})\s*[- ]?year[- ]old\b", text or "", flags=re.I)
+    return m.group(1) if m else None
+
+
+def _medication_sentences(text: str) -> list[str]:
+    meds = []
+    for s in _sentences(text):
+        sl = s.lower()
+        if _has(sl, r"\bmetformin\b", r"\binsulin\b", r"\binhaler\b", r"\bbronchodilator\b", r"\bcorticosteroid\b", r"\bantibiotic\b", r"\btreated with\b", r"\bmedication\b", r"\bprescribed\b", r"\bcontinued\b", r"\bstarted on\b"):
+            meds.append(s)
+    return meds
+
+
+def _symptom_sentences(text: str) -> list[str]:
+    out = []
+    for s in _sentences(text):
+        sl = s.lower()
+        if _has(sl, r"\bpresented with\b", r"\breports\b", r"\bcomplain", r"\bsymptom", r"\bwheez", r"\bshortness of breath\b", r"\bchest tightness\b", r"\bcough", r"\bfatigue\b", r"\bblurred vision\b", r"\bfrequent urination\b", r"\bincreased thirst\b", r"\bfever\b", r"\bpain\b"):
+            out.append(s)
+    return out
+
+
+def _record_label(ctx: dict) -> str:
+    text = ctx.get("text", "") or ""
+    age = _extract_age(text)
+    sex = "female" if _is_female(text) else ("male" if _is_male(text) else None)
+    parts = []
+    if age:
+        parts.append(f"{age}-year-old")
+    if sex:
+        parts.append(sex)
+    if parts:
+        return " ".join(parts) + f" ({_doc_name(ctx.get('source',''))})"
+    return _doc_name(ctx.get("source", ""))
+
+
+def _unique_contexts(contexts: list[dict]) -> list[dict]:
     seen = set()
-    for ctx_idx, c in enumerate(contexts):
-        text = c.get("text", "") or ""
-        ctx_score = _context_score(question, text)
-        for sent in split_sentences(text):
-            key = sent.lower().strip()
-            if not key or key in seen:
+    out = []
+    for c in contexts or []:
+        key = ((c.get("source") or "").strip(), _norm(c.get("text") or ""))
+        if not key[1] or key in seen:
+            continue
+        seen.add(key)
+        out.append(c)
+    return out
+
+
+def _all_contexts_text(contexts: list[dict]) -> str:
+    parts = []
+    for c in contexts:
+        parts.append(f"Source: {_doc_name(c.get('source',''))}\n{_norm(c.get('text',''))}")
+    return "\n\n".join(parts)
+
+
+def _sex_query(ql: str) -> str | None:
+    if re.search(r"\b(female|woman)\b", ql):
+        return "female"
+    if re.search(r"\b(male|man)\b", ql):
+        return "male"
+    return None
+
+
+def _matches_subject_filters(text: str, ql: str) -> bool:
+    sex = _sex_query(ql)
+    if sex == "female" and not _is_female(text):
+        return False
+    if sex == "male" and not _is_male(text):
+        return False
+
+    # explicit "asthma patient" / "diabetes patient" style subject
+    if "diabetes patient" in ql or "diabetic patient" in ql:
+        if not _mentions_diabetes(text):
+            return False
+    if "asthma patient" in ql:
+        if not (_mentions_asthma(text) or _has_asthma_symptoms(text) or _mentions_diabetes(text) and "history" in text.lower()):
+            # allow asthma patient even if asthma mentioned in diagnosis/symptoms
+            if not (_mentions_asthma(text) or _has_asthma_symptoms(text)):
+                return False
+    return True
+
+
+def _answer_with_llm(question: str, contexts: list[dict]) -> str | None:
+    if not settings.llm_enabled:
+        return None
+    context_text = _all_contexts_text(contexts)
+    prompt = f"""Use only the patient records below.
+
+Patient records:
+{context_text}
+
+Question: {question}
+
+Instructions:
+- Answer the specific question asked.
+- Check every patient record before deciding.
+- If the question asks about a specific drug, test, measurement, or condition, mention it only if it is explicitly present.
+- If the information is not recorded, say: "The documents do not contain that information."
+- If multiple patients match, list each matching patient clearly.
+- Be factual and concise.
+"""
+    try:
+        return chat(
+            settings.openai_api_key,
+            settings.model,
+            "You are a careful medical record assistant. Use only the provided records. Do not guess.",
+            prompt,
+            temperature=0.0,
+        ).strip() or None
+    except Exception as e:
+        print(f"[warn] LLM answer failed, using rule-based fallback: {e}")
+        return None
+
+
+def _fallback_answer(question: str, contexts: list[dict]) -> str:
+    q = (question or "").strip()
+    ql = q.lower()
+    contexts = _unique_contexts(contexts)
+    if not contexts:
+        return "No relevant information was found in the loaded documents."
+
+    # Blood pressure
+    if "blood pressure" in ql or re.search(r"\bbp\b", ql):
+        for c in contexts:
+            for s in _sentences(c.get("text", "")):
+                if re.search(r"\b(blood pressure|bp)\b[^\n.]{0,40}\d{2,3}\s*/\s*\d{2,3}", s.lower()) or re.search(r"\b\d{2,3}\s*/\s*\d{2,3}\s*mm\s*hg\b", s.lower()):
+                    return s
+        return "The documents do not contain a blood pressure reading."
+
+    # Blood type
+    if "blood type" in ql:
+        for c in contexts:
+            t = c.get("text", "")
+            if re.search(r"\b(a|b|ab|o)[+-]\b", t.lower()) or "blood type" in t.lower():
+                for s in _sentences(t):
+                    if re.search(r"\b(a|b|ab|o)[+-]\b", s.lower()) or "blood type" in s.lower():
+                        return s
+        return "The documents do not contain that information."
+
+    # Yes/no
+    if re.match(r"^(does|do|is|are|was|were|has|have|can|did)\b", ql):
+        asked_insulin = "insulin" in ql
+        asked_asthma = "asthma" in ql
+        asked_diabetes = "diabetes" in ql or "diabetic" in ql
+        asked_hypertension = "hypertension" in ql or "high blood pressure" in ql
+
+        # determine subject candidates
+        candidates = []
+        if "diabetes patient" in ql or "diabetic patient" in ql:
+            candidates = [c for c in contexts if _mentions_diabetes(c.get("text", ""))]
+        elif "asthma patient" in ql:
+            candidates = [c for c in contexts if _mentions_asthma(c.get("text", "")) or _has_asthma_symptoms(c.get("text", ""))]
+        else:
+            sex = _sex_query(ql)
+            if sex == "female":
+                candidates = [c for c in contexts if _is_female(c.get("text", ""))]
+            elif sex == "male":
+                candidates = [c for c in contexts if _is_male(c.get("text", ""))]
+            else:
+                candidates = list(contexts)
+        if not candidates:
+            candidates = list(contexts)
+
+        positive = []
+        for c in candidates:
+            t = c.get("text", "")
+            if asked_insulin:
+                if _has(t, r"\binsulin\b"):
+                    positive.append(c)
                 continue
-            seen.add(key)
-            s = sent.lower()
+            # "Does the diabetes patient have asthma?"
+            if (("diabetes patient" in ql or "diabetic patient" in ql) and asked_asthma):
+                if _mentions_asthma(t) or _has_asthma_symptoms(t):
+                    positive.append(c)
+                continue
+            # "Does the asthma patient have diabetes?"
+            if ("asthma patient" in ql and asked_diabetes):
+                if _mentions_diabetes(t):
+                    positive.append(c)
+                continue
+            if asked_asthma:
+                if _mentions_asthma(t) or _has_asthma_symptoms(t):
+                    positive.append(c)
+                continue
+            if asked_diabetes:
+                if _mentions_diabetes(t):
+                    positive.append(c)
+                continue
+            if asked_hypertension:
+                if _mentions_hypertension(t):
+                    positive.append(c)
+                continue
+            terms = [w for w in re.findall(r"[a-zA-Z]{3,}", ql) if w not in {"does","did","have","has","patient","with","the","and","was","were","is","are","any"}]
+            if any(w in t.lower() for w in terms):
+                positive.append(c)
 
-            base_overlap = sum(1 for t in terms if t in s)
-            expanded_overlap = sum(1 for t in expanded if t in s)
-            score = (base_overlap * 4) + (expanded_overlap * 1.2)
+        if asked_insulin:
+            if positive:
+                return "Yes. " + " ".join(_medication_sentences(positive[0].get("text", ""))[:1])
+            return "No. The documents do not record insulin being prescribed."
 
-            if subject and subject in s:
-                score += 2
+        if positive:
+            names = "; ".join(_record_label(c) for c in positive)
+            return f"Yes. Matching record(s): {names}."
+        return "No. Based on the available documents, this is not documented for the matching patient record(s)."
 
-            if intent in INTENT_CUES:
-                if text_has_any(s, INTENT_CUES[intent]):
-                    score += 6
-                elif intent in {"medication", "symptom", "age", "blood_type", "diagnosis"}:
+    # Who has ...
+    if ql.startswith("who "):
+        wants_wheezing = "wheez" in ql
+        wants_diabetes = "diabetes" in ql or "diabetic" in ql
+        wants_asthma = "asthma" in ql
+        wants_hypertension = "hypertension" in ql or "high blood pressure" in ql
+        matches = []
+        for c in contexts:
+            t = c.get("text", "")
+            ok = True
+            if wants_wheezing:
+                ok = ok and _has(t, r"\bwheez")
+            if wants_diabetes:
+                ok = ok and _mentions_diabetes(t)
+            if wants_asthma:
+                ok = ok and (_mentions_asthma(t) or _has_asthma_symptoms(t))
+            if wants_hypertension:
+                ok = ok and _mentions_hypertension(t)
+            if ok:
+                matches.append(c)
+        if matches:
+            lines = []
+            for c in matches:
+                evidence = []
+                for s in _sentences(c.get("text", "")):
+                    sl = s.lower()
+                    if (wants_wheezing and "wheez" in sl) or (wants_diabetes and _mentions_diabetes(sl)) or (wants_asthma and (_mentions_asthma(sl) or _has_asthma_symptoms(sl))):
+                        evidence.append(s)
+                # de-duplicate while preserving order
+                seen = set()
+                ev = []
+                for e in evidence:
+                    k = e.lower()
+                    if k not in seen:
+                        seen.add(k)
+                        ev.append(e)
+                detail = f" Evidence: {' '.join(ev[:2])}" if ev else ""
+                lines.append(f"- {_record_label(c)}.{detail}")
+            return "Matching patient(s):\n" + "\n".join(lines)
+        return "The documents do not contain enough information to identify a matching patient."
+
+    # Medication
+    if _has(ql, r"\bmedication\b", r"\bmedicine\b", r"\bdrug\b", r"\bprescribed\b", r"\btreatment\b", r"\btaking\b"):
+        candidates = [c for c in contexts if _matches_subject_filters(c.get("text", ""), ql)]
+
+        # if no subject was specified, don't guess: use all
+        has_subject = bool(_sex_query(ql) or "diabetes patient" in ql or "diabetic patient" in ql or "asthma patient" in ql)
+        if not candidates:
+            candidates = [] if has_subject else list(contexts)
+
+        if has_subject and not candidates:
+            return "The documents do not contain medication information for the requested patient."
+
+        # diabetes medication question: prefer diabetes-primary record
+        if "diabetes" in ql or "diabetic" in ql:
+            scored = []
+            for c in candidates:
+                t = c.get("text", "")
+                score = 0
+                if _mentions_diabetes(t):
+                    score += 2
+                if re.search(r"type\s*2\s*diabetes mellitus", t.lower()) or re.search(r"diagnosis\s*:[^\n.]*diabet", t.lower()):
+                    score += 3
+                if re.search(r"history of[^\n.]*diabet", t.lower()) and re.search(r"diagnosis\s*:[^\n.]*asthma", t.lower()):
                     score -= 2
+                meds = _medication_sentences(t)
+                if any(_has(s, r"\bmetformin\b", r"\binsulin\b") for s in meds):
+                    score += 4
+                scored.append((score, c))
+            scored.sort(key=lambda x: x[0], reverse=True)
+            if scored:
+                best = scored[0][0]
+                candidates = [c for s, c in scored if s >= best - 1] or [scored[0][1]]
 
-            if intent == "age" and re.search(r"\b\d{1,3}\s*[- ]?year[- ]old\b", s):
-                score += 10
+        lines = []
+        for c in candidates:
+            meds = _medication_sentences(c.get("text", ""))
+            if not meds:
+                continue
+            if "diabetes" in ql or "diabetic" in ql:
+                diabetes_meds = [s for s in meds if _has(s, r"\bmetformin\b", r"\binsulin\b", r"\bglucose monitoring\b", r"\bdiet\b", r"\bexercise\b")]
+                if diabetes_meds:
+                    meds = diabetes_meds
+            # if asking for female/male patient, do not include unrelated asthma meds unless that's the same record's only meds
+            sex = _sex_query(ql)
+            if sex and _mentions_diabetes(c.get("text", "")):
+                non_asthma = [s for s in meds if not (_has(s, r"\bbronchodilator\b", r"\binhaler\b", r"\bcorticosteroid\b") and not _has(s, r"\bmetformin\b", r"\binsulin\b"))]
+                if non_asthma:
+                    meds = non_asthma
+            lines.append(f"- {_record_label(c)}: " + " ".join(meds[:2]))
 
-            if intent == "blood_type":
-                if re.search(r"\b(a|b|ab|o)[+-]\b", s) or "blood type" in s:
-                    score += 10
-                else:
-                    score -= 3
+        if lines:
+            return "Medication information from the records:\n" + "\n".join(lines)
+        return "The documents do not contain medication information for the requested patient."
 
-            # prefer sentences from the most relevant context
-            score += ctx_score * 0.3
-            score -= ctx_idx * 0.2
+    # Age
+    if "old" in ql or "age" in ql:
+        for c in contexts:
+            t = c.get("text", "")
+            if not _matches_subject_filters(t, ql):
+                continue
+            age = _extract_age(t)
+            if age:
+                return f"The {_record_label(c)} is {age} years old."
+        return "The documents do not contain that information."
 
-            threshold = 3.5 if intent in {"medication", "symptom", "age", "blood_type", "diagnosis"} else 1.5
-            if score >= threshold:
-                candidates.append((score, ctx_idx, sent))
+    # Symptoms
+    if _has(ql, r"\bsymptom\b", r"\bsymptoms\b"):
+        lines = []
+        for c in contexts:
+            t = c.get("text", "")
+            if not _matches_subject_filters(t, ql):
+                continue
+            syms = _symptom_sentences(t)
+            if syms:
+                if "asthma" in ql:
+                    asthma_syms = [s for s in syms if _has(s, r"\bwheez", r"\bshortness of breath\b", r"\bchest tightness\b", r"\bcough", r"\basthma\b", r"\bexposure to cold air\b")]
+                    if asthma_syms:
+                        syms = asthma_syms
+                lines.append(f"- {_record_label(c)}: " + " ".join(syms[:2]))
+        if lines:
+            return "Reported symptoms:\n" + "\n".join(lines)
+        return "The documents do not contain symptom information for the requested patient."
 
-    candidates.sort(key=lambda x: (-x[0], x[1]))
-    if not candidates:
-        return []
-
-    selected = []
-    for score, _, sent in candidates:
-        if not selected or (len(selected) < max_sentences and score >= candidates[0][0] - 2.5):
-            selected.append(sent)
-        if len(selected) >= max_sentences:
-            break
-    return selected
-
-
-def _yes_no_answer(question: str, contexts: list[dict]) -> str | None:
-    if not is_yes_no_question(question):
-        return None
-    q = (question or "").lower()
-    subject = detect_subject(question)
-
-    asked = None
-    for cond in ["asthma", "diabetes", "hypertension"]:
-        if cond in q and cond != subject:
-            asked = cond
-            break
-    if not asked:
-        return None
-
-    relevant = _filter_contexts(question, contexts)
-    combined = " ".join((c.get("text", "") or "").lower() for c in relevant)
-    has_asked = asked in combined or (asked == "diabetes" and "diabetic" in combined)
-
-    subject_label = {
-        "diabetes": "the diabetes patient",
-        "asthma": "the asthma patient",
-        "hypertension": "the hypertension patient",
-    }.get(subject or "", "the patient")
-
-    if has_asked:
-        return f"Yes. Based on the available documents, {subject_label} has {asked} documented."
-    return f"No. Based on the available documents, {subject_label} does not have {asked} documented."
+    # Default
+    for c in contexts:
+        sents = _sentences(c.get("text", ""))
+        if sents:
+            return sents[0]
+    return "The documents do not contain enough information to answer that question."
 
 
 def answer_question(question: str, contexts: list[dict]) -> dict:
+    contexts = _unique_contexts(contexts)
     if not contexts:
         return {"answer": "No relevant information was found in the loaded documents.", "disclaimer": DISCLAIMER}
 
-    contexts = _filter_contexts(question, contexts)
-    intent = detect_intent(question)
+    llm_answer = _answer_with_llm(question, contexts)
+    if llm_answer:
+        return {"answer": llm_answer, "disclaimer": DISCLAIMER}
 
-    if intent == "blood_type":
-        combined = " ".join((c.get("text", "") or "").lower() for c in contexts)
-        if not re.search(r"\b(a|b|ab|o)[+-]\b", combined) and "blood type" not in combined:
-            return {"answer": "The documents do not contain that information.", "disclaimer": DISCLAIMER}
-
-    yn = _yes_no_answer(question, contexts)
-    if yn:
-        return {"answer": yn, "disclaimer": DISCLAIMER}
-
-    context_text = "\n\n".join([f"[Source: {c['source']}]\n{c['text']}" for c in contexts])
-
-    if settings.llm_enabled:
-        try:
-            ans = chat(
-                settings.openai_api_key,
-                settings.model,
-                "You are a medical information assistant. Answer ONLY from the provided context. "
-                "Answer the specific question asked. If the answer is not in the context, say the documents do not contain that information. "
-                "Be factual and concise. Do not mention internal IDs or system details.",
-                f"Context:\n{context_text}\n\nQuestion: {question}",
-                temperature=0.0,
-            )
-            if ans:
-                return {"answer": ans, "disclaimer": DISCLAIMER}
-        except Exception as e:
-            print(f"[warn] LLM answer failed, using document-based fallback: {e}")
-
-    selected = _select_sentences(question, contexts)
-
-    if not selected:
-        if intent in {"medication", "symptom", "age", "blood_type", "diagnosis"}:
-            return {"answer": "The documents do not contain enough information to answer that question.", "disclaimer": DISCLAIMER}
-        for c in contexts:
-            sents = split_sentences(c.get("text", ""))
-            if sents:
-                selected = [sents[0]]
-                break
-
-    answer = " ".join(selected).strip() or "The documents do not contain enough information to answer that question."
+    answer = _fallback_answer(question, contexts)
     return {"answer": answer, "disclaimer": DISCLAIMER}

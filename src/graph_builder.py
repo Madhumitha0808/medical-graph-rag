@@ -6,10 +6,10 @@ from src.llm import chat, extract_json
 
 STOP = {
     "the","and","for","with","that","this","are","was","were","can","may","include","includes","including",
-    "such","often","also","called","people","when","than","into","have","has","had","from","they","them",
-    "their","your","you","about","over","more","patient","reports","report","noted","after","before","days",
-    "history","presented","treated","diagnosis","improved","elevated","target","scheduled","continued",
-    "counseled","room","air","exam","physical","old","year","male","female","she","he","denies"
+    "such","often","also","called","people","when","than","into","have","has","had","from","them","their",
+    "your","you","about","over","more","patient","reports","report","noted","after","before","days","history",
+    "presented","treated","diagnosis","improved","elevated","target","scheduled","continued","counseled","room",
+    "air","exam","physical","old","year","male","female","she","he","denies","complains"
 }
 
 KNOWN = [
@@ -17,7 +17,6 @@ KNOWN = [
     "hypertension","high blood pressure","type 2 diabetes","diabetes mellitus","blood glucose","blood sugar",
     "fatigue","blurred vision","frequent urination","increased thirst","metformin","insulin",
     "inhaled corticosteroid","bronchodilator inhaler","oxygen saturation","obesity","smoking",
-    "heart disease","kidney disease","nerve damage","vision problems","heart attack","heart failure",
     "cold air","allergens","respiratory infections","exercise"
 ]
 
@@ -29,7 +28,9 @@ def _clean_entity(e: str) -> str:
         return ""
     if e in STOP or e.startswith("patient "):
         return ""
-    if any(p in e for p in ["was elevated", "is a", "reports ", "presented with"]):
+    if e in {"year-old", "type", "old", "male", "female"}:
+        return ""
+    if any(p in e for p in ["was elevated", "is a", "reports ", "presented with", "year old"]):
         return ""
     if len(e.split()) > 5:
         return ""
@@ -46,11 +47,10 @@ def rule_extract(text: str) -> dict:
             if ck and ck not in entities:
                 entities.append(ck)
 
-    # useful clinical words not in KNOWN
     words = re.findall(r"\b[a-z][a-z-]{3,}\b", t)
     counts = Counter([w for w in words if w not in STOP])
     for w, _ in counts.most_common():
-        if w in {"presented","history","treated","diagnosis","reports","improved","continued","counseled","scheduled","noted","elevated"}:
+        if w in {"presented","history","treated","diagnosis","reports","improved","continued","counseled","scheduled","noted","elevated","patient"}:
             continue
         cw = _clean_entity(w)
         if cw and cw not in entities:
