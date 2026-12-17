@@ -1,4 +1,6 @@
 from neo4j import GraphDatabase
+from src.text_utils import query_terms, expanded_query_terms
+
 
 class Neo4jStore:
     def __init__(self, uri, user, password):
@@ -61,25 +63,67 @@ class Neo4jStore:
             }
 
     def search(self, query: str, limit: int = 3):
-        terms = [t.lower() for t in query.replace("?", " ").replace(",", " ").replace(".", " ").split() if len(t) > 2]
+        base_terms = query_terms(query)
+        terms = expanded_query_terms(query)
         if not terms:
             return []
         with self.driver.session() as s:
+            # 1) score chunks by query term overlap + mentioned entities
             result = s.run("""
                 MATCH (c:Chunk)
-                WITH c, reduce(score = 0, term IN $terms |
-                    score + CASE WHEN toLower(c.text) CONTAINS term THEN 1 ELSE 0 END
-                ) AS text_score
                 OPTIONAL MATCH (c)-[:MENTIONS]->(e:Entity)
-                WITH c, text_score, collect(DISTINCT e.name) AS entities
-                WITH c, text_score, entities,
+                WITH c, collect(DISTINCT e.name) AS entities
+                WITH c, entities,
+                     reduce(score = 0, term IN $terms |
+                        score + CASE WHEN toLower(c.text) CONTAINS term THEN 2 ELSE 0 END
+                     ) AS text_score,
                      reduce(es = 0, term IN $terms |
-                        es + CASE WHEN any(n IN entities WHERE toLower(n) CONTAINS term) THEN 1 ELSE 0 END
+                        es + size([n IN entities WHERE toLower(n) CONTAINS term | 1])
                      ) AS entity_score
-                WITH c, entities, (text_score + entity_score) AS score
+                WITH c, entities, (text_score + (entity_score * 2)) AS score
                 WHERE score > 0
                 RETURN c.id AS chunk_id, c.text AS text, c.source AS source, score, entities
                 ORDER BY score DESC
                 LIMIT $limit
-            """, terms=terms, limit=limit)
-            return [dict(r) for r in result]
+            """, terms=terms, limit=max(limit, 5))
+            rows = [dict(r) for r in result]
+            seen = {r["chunk_id"] for r in rows}
+
+            # 2) graph expansion: follow entity relationships to related chunks
+            exp = s.run("""
+                MATCH (e:Entity)
+                WHERE any(term IN $terms WHERE toLower(e.name) CONTAINS term)
+                OPTIONAL MATCH (e)-[]-(e2:Entity)<-[:MENTIONS]-(c:Chunk)
+                OPTIONAL MATCH (e)<-[:MENTIONS]-(c2:Chunk)
+                WITH collect(DISTINCT c) + collect(DISTINCT c2) AS chunks
+                UNWIND chunks AS c
+                WITH DISTINCT c
+                WHERE c IS NOT NULL
+                OPTIONAL MATCH (c)-[:MENTIONS]->(ent:Entity)
+                RETURN c.id AS chunk_id, c.text AS text, c.source AS source, collect(DISTINCT ent.name) AS entities
+                LIMIT 10
+            """, terms=terms)
+
+            for r in exp:
+                d = dict(r)
+                if d["chunk_id"] in seen:
+                    continue
+                text_l = (d.get("text") or "").lower()
+                ents = [str(e).lower() for e in (d.get("entities") or [])]
+                score = 1  # graph-connection bonus
+                for t in terms:
+                    if t in text_l:
+                        score += 2
+                    if any(t in n for n in ents):
+                        score += 2
+                # extra boost for direct base-term entity hits
+                for t in base_terms:
+                    if any(t in n for n in ents):
+                        score += 1
+                if score > 1:
+                    d["score"] = score
+                    rows.append(d)
+                    seen.add(d["chunk_id"])
+
+        rows.sort(key=lambda x: (x.get("score", 0), len(x.get("entities") or [])), reverse=True)
+        return rows[:limit]

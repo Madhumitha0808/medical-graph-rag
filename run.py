@@ -5,6 +5,7 @@ from src.graph_builder import build_graph
 from src.retriever import retrieve
 from src.qa import answer_question
 from src.chunker import load_text_files
+from src.text_utils import query_terms, expanded_query_terms
 
 parser = argparse.ArgumentParser()
 parser.add_argument("-simple", action="store_true", help="Run simple local mode (no Neo4j)")
@@ -16,26 +17,46 @@ parser.add_argument("-prompt_file", type=str, default="./prompt.txt")
 parser.add_argument("-top_k", type=int, default=3)
 args = parser.parse_args()
 
+
 def simple_mode():
     docs = load_text_files(args.data_path)
     chunks = []
     for d in docs:
         text = " ".join(d["text"].split())
         chunks.append({"source": d["source"], "text": text})
+
     question = args.question.strip() or open(args.prompt_file, encoding="utf-8").read().strip()
-    # simple keyword retrieval
-    terms = [t.lower() for t in question.replace("?"," ").split() if len(t) > 2]
+    terms = expanded_query_terms(question)
+    base = set(query_terms(question))
+
     scored = []
     for c in chunks:
-        score = sum(1 for t in terms if t in c["text"].lower())
+        text_l = c["text"].lower()
+        score = 0
+        for t in terms:
+            if t in text_l:
+                score += 2
+        for t in base:
+            if t in text_l:
+                score += 1
         if score > 0:
             scored.append((score, c))
+
     scored.sort(key=lambda x: x[0], reverse=True)
-    contexts = [{"chunk_id": f"{c['source']}::0", "source": c["source"], "text": c["text"]} for _, c in scored[:args.top_k]]
+    contexts = [
+        {"chunk_id": f"{c['source']}::0", "source": c["source"], "text": c["text"], "score": s}
+        for s, c in scored[:args.top_k]
+    ]
+
     result = answer_question(question, contexts)
     print("\n=== Answer ===")
     print(result["answer"])
     print("\n" + result["disclaimer"])
+    if contexts:
+        print("\nSources:")
+        for c in contexts:
+            print(f"- {c['source']} (score={c['score']})")
+
 
 def main():
     if args.simple:
@@ -72,11 +93,12 @@ def main():
 
     if not args.construct_graph and not args.inference:
         print("Use -simple, -construct_graph, or -inference. Example:")
-        print("  python run.py -simple -data_path ./data/mimic_ex -question \"What is the main symptom of the patient?\"")
+        print('  python run.py -simple -data_path ./data/mimic_ex -question "What is the main symptom of the patient?"')
         print("  python run.py -construct_graph -data_path ./data/mimic_ex")
-        print("  python run.py -inference -prompt_file ./prompt.txt")
+        print('  python run.py -inference -question "What is the main symptom of the patient?"')
 
     store.close()
+
 
 if __name__ == "__main__":
     main()

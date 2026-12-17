@@ -3,16 +3,23 @@ from collections import Counter
 from src.chunker import load_text_files, chunk_text
 from src.llm import chat, extract_json
 
-STOP = {"the","and","for","with","that","this","are","was","were","can","may","include","includes","including",
-        "such","often","also","called","people","when","than","into","have","has","had","from","they","them",
-        "their","your","you","about","over","more","patient","reports","noted","after","before"}
+STOP = {
+    "the","and","for","with","that","this","are","was","were","can","may","include","includes","including",
+    "such","often","also","called","people","when","than","into","have","has","had","from","they","them",
+    "their","your","you","about","over","more","patient","reports","report","noted","after","before","days",
+    "history","presented","treated","diagnosis","improved","elevated","target","scheduled","continued",
+    "counseled","room","air","exam","physical","old","year","male","female"
+}
 
 KNOWN = [
     "asthma","asthma exacerbation","wheezing","shortness of breath","chest tightness","coughing",
     "hypertension","high blood pressure","type 2 diabetes","diabetes mellitus","blood glucose","blood sugar",
     "fatigue","blurred vision","frequent urination","increased thirst","metformin","insulin",
-    "inhaled corticosteroid","bronchodilator inhaler","oxygen saturation","obesity","smoking"
+    "inhaled corticosteroid","bronchodilator inhaler","oxygen saturation","obesity","smoking",
+    "heart disease","kidney disease","nerve damage","vision problems","heart attack","heart failure",
+    "cold air","allergens","respiratory infections","exercise"
 ]
+
 
 def rule_extract(text: str):
     t = text.lower()
@@ -20,18 +27,38 @@ def rule_extract(text: str):
     for k in KNOWN:
         if k in t and k not in entities:
             entities.append(k)
-    words = re.findall(r"\b[a-z][a-z-]{2,}\b", t)
-    for w, _ in Counter([w for w in words if w not in STOP and len(w) > 3]).most_common():
-        if w not in entities:
-            entities.append(w)
-        if len(entities) >= 10:
+
+    # capture meaningful capitalized phrases
+    for m in re.findall(r"\b([A-Z][a-zA-Z]+(?:\s+[a-zA-Z][a-zA-Z0-9-]+){0,3})\b", text):
+        cand = " ".join(m.lower().split())
+        if cand in STOP or len(cand) < 4:
+            continue
+        if cand in {"patient", "he", "she", "physical exam", "diagnosis"}:
+            continue
+        if (" " in cand or cand in {"metformin","insulin","wheezing","hypertension","diabetes","asthma","fatigue"}) and cand not in entities:
+            entities.append(cand)
+
+    words = re.findall(r"\b[a-z][a-z-]{3,}\b", t)
+    counts = Counter([w for w in words if w not in STOP and len(w) > 3])
+    for word, n in counts.most_common():
+        if n < 1:
+            continue
+        if word in entities:
+            continue
+        # keep likely clinical single terms, skip generic ones
+        if word in {"presented","history","treated","diagnosis","reports","improved","continued","counseled","scheduled","noted","elevated"}:
+            continue
+        entities.append(word)
+        if len(entities) >= 12:
             break
+
     relations = []
-    # simple co-occurrence relations
-    for i in range(min(len(entities), 6)):
-        for j in range(i+1, min(len(entities), 6)):
-            relations.append({"source": entities[i], "target": entities[j], "relation": "RELATED_TO"})
-    return {"entities": entities[:10], "relations": relations[:12]}
+    rel_ents = entities[:8]
+    for i in range(len(rel_ents)):
+        for j in range(i + 1, min(len(rel_ents), i + 4)):
+            relations.append({"source": rel_ents[i], "target": rel_ents[j], "relation": "RELATED_TO"})
+    return {"entities": entities[:12], "relations": relations[:20]}
+
 
 def llm_extract(text: str, api_key: str, model: str):
     system = "You extract medical knowledge graph triples. Return JSON only."
@@ -54,15 +81,18 @@ Text:
                         "relation": str(r.get("relation", "RELATED_TO")).upper().strip(),
                     })
             ents = [str(e).lower().strip() for e in data["entities"] if str(e).strip()]
-            return {"entities": ents[:12], "relations": rels[:20]}
+            if ents:
+                return {"entities": ents[:12], "relations": rels[:20]}
     except Exception:
         pass
     return rule_extract(text)
+
 
 def extract_graph(text: str, api_key: str = "", model: str = "gpt-4o-mini", use_llm: bool = False):
     if use_llm and api_key:
         return llm_extract(text, api_key, model)
     return rule_extract(text)
+
 
 def build_graph(store, data_path: str, use_llm: bool = False, api_key: str = "", model: str = "gpt-4o-mini", clear: bool = True):
     docs = load_text_files(data_path)
